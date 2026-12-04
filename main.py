@@ -1,4 +1,5 @@
 """실시간 운전자 졸음 감지 - 실행 파일  (종료: q 또는 ESC)"""
+import argparse
 import time
 from collections import deque
 
@@ -8,14 +9,19 @@ from detector import FaceEyeDetector
 from drowsiness import DrowsinessJudge
 from alarm import Alarm
 from database import EventDB
+from eye_state import EyeOpenness, MIN_QUALITY
+from face_id import FaceIdentifier, crop_face, decode_png
 
 LIMIT_SEC = 1.0   # 눈이 이 시간 이상 안 보이면 졸음으로 판단 (실험으로 조정)
 PULL_OVER_SEC = 2.5  # 눈이 이 시간 이상 안 보이면 졸음으로 판단하고 안전하게 정차하도록 경고 (실험으로 조정)
 REPEAT_WINDOW_SEC = 30.0
 REPEAT_EVENT_LIMIT = 3
+ID_THRESHOLD = 80.0   # LBPH 거리: 작을수록 닮음. 이 값보다 크면 모르는 사람 (실험으로 조정)
+ID_FRAMES = 15        # 운전자 식별에 사용할 프레임 수
+ID_TIMEOUT = 8.0      # 식별 최대 대기 시간(초)
 
 
-def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None):
+def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=True, info=""):
     color = (
         (0, 0, 255) if alert_level == "PULL_OVER"
         else (0, 165, 255) if alert_level == "WARNING"
@@ -24,11 +30,14 @@ def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None):
     if face is not None:
         x, y, w, h = face
         cv2.rectangle(frame, (x, y), (x + w, y + h), (255, 120, 0), 2)
+    eye_color = color if alert_level or eyes_open else (0, 0, 255)   # 눈이 감기면 빨간 상자
     for (x, y, w, h) in eyes:
-        cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
+        cv2.rectangle(frame, (x, y), (x + w, y + h), eye_color, 2)
     status = "DROWSY! WAKE UP" if drowsy else "OK"
     cv2.putText(frame, f"{status}  closed: {closed:.1f}s", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
     cv2.putText(frame, f"FPS: {fps:.0f}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+    if info:
+        cv2.putText(frame, info, (10, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
     if alert_level == "WARNING":
         cv2.rectangle(frame, (0, 75), (frame.shape[1] - 1, 125), (0, 165, 255), -1)
         cv2.putText(frame, "WARNING: PLEASE STAY ALERT", (15, 108),
@@ -42,22 +51,82 @@ def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None):
                     cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
 
 
+def identify_driver(cam, detector, db, threshold):
+    """얼굴을 여러 장 찍어 등록된 운전자 중 누구인지 찾는다. 반환: driver_id 또는 None"""
+    blobs, labels = db.load_face_samples()
+    if not blobs:
+        print("등록된 운전자가 없습니다. 먼저 python enroll.py --name 이름 으로 등록하세요. (게스트 모드로 실행)")
+        return None
+    identifier = FaceIdentifier([decode_png(b) for b in blobs], labels)
+    preds, t0 = [], time.time()
+    while len(preds) < ID_FRAMES and time.time() - t0 < ID_TIMEOUT:
+        frame = cam.read()
+        if frame is None:
+            break
+        gray = detector.preprocess(frame)
+        face, _ = detector.detect(frame, gray)
+        if face is not None:
+            preds.append(identifier.predict(crop_face(gray, face)))
+        cv2.putText(frame, f"Identifying driver... {len(preds)}/{ID_FRAMES}", (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+        cv2.imshow("Driver Drowsiness Detection", frame)
+        cv2.waitKey(1)
+    driver_id, mean_dist = identifier.vote(preds, threshold)
+    if driver_id is None:
+        shown = f"{mean_dist:.0f}" if mean_dist is not None else "-"
+        print(f"운전자를 식별하지 못했습니다 (거리 {shown}, 기준 {threshold:.0f}). 게스트 모드로 실행합니다.")
+    else:
+        print(f"운전자 식별: {db.get_driver_name(driver_id)} (거리 {mean_dist:.0f})")
+    return driver_id
+
+
 def main():
-    cam, detector = Camera(), FaceEyeDetector()
-    judge = DrowsinessJudge(LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT)
-    alarm, db = Alarm(), EventDB()
-    session_id = db.start_session()
+    parser = argparse.ArgumentParser(description="실시간 운전자 졸음 감지")
+    parser.add_argument("--driver", help="이름으로 운전자 직접 선택 (얼굴 식별 건너뜀)")
+    parser.add_argument("--guest", action="store_true", help="등록 없이 기본 방식으로 실행")
+    parser.add_argument("--id-threshold", type=float, default=ID_THRESHOLD, help="얼굴 식별 거리 기준")
+    args = parser.parse_args()
+
+    cam, detector, db = Camera(), FaceEyeDetector(), EventDB()
+    judge, alarm = DrowsinessJudge(LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT), Alarm()
+    session_id = None
     was_drowsy, episode_max, episode_alert = False, 0.0, None
-    drowsy_events = deque()
-    prev = time.time()
     try:
+        # 1) 운전자 식별 -> 2) 그 사람의 눈 보정값 불러오기
+        driver_id, driver_name, openness = None, "Guest", None
+        if args.driver:
+            driver_id = db.find_driver(args.driver)
+            if driver_id is None:
+                print(f"'{args.driver}' 이름의 운전자가 없습니다.")
+                return
+        elif not args.guest:
+            driver_id = identify_driver(cam, detector, db, args.id_threshold)
+        if driver_id is not None:
+            driver_name = db.get_driver_name(driver_id)
+            profile = db.get_eye_profile(driver_id)
+            if profile and profile["quality"] >= MIN_QUALITY:
+                openness = EyeOpenness(profile["layout"], profile["feature"], profile["threshold"])
+            else:
+                print("눈 보정 품질이 낮아 기본 방식(Haar)으로 눈을 판단합니다. 다시 등록해 보세요.")
+
+        session_id = db.start_session(driver_id)
+        drowsy_events = deque()
+        prev = time.time()
         while True:
             frame = cam.read()
             if frame is None:
                 break
-            frame = cv2.flip(frame, 1)                      # 거울처럼 보이게
-            face, eyes = detector.detect(frame)
-            drowsy, closed = judge.update(face is not None, len(eyes) > 0)
+            gray = detector.preprocess(frame)
+            face, eyes = detector.detect(frame, gray)
+            if openness is not None and face is not None:     # 이 운전자에 맞춘 눈 뜸/감김 판단
+                eyes_open, score, eyes = openness.update(gray, face)
+                info = f"{driver_name} | eye {score:.2f} / thr {openness.threshold:.2f}"
+            else:                                             # 기본 방식: 눈이 검출되면 뜬 것
+                if openness is not None:
+                    openness.reset()
+                eyes_open = len(eyes) > 0
+                info = f"{driver_name} | basic mode"
+            drowsy, closed = judge.update(face is not None, eyes_open)
             t = time.time(); fps = 1 / max(t - prev, 1e-6); prev = t
 
             if drowsy:
@@ -78,16 +147,17 @@ def main():
                 episode_max, episode_alert = 0.0, None
             was_drowsy = drowsy
 
-            draw(frame, face, eyes, drowsy, closed, fps, episode_alert if drowsy else None)
+            draw(frame, face, eyes, drowsy, closed, fps, episode_alert if drowsy else None, eyes_open, info)
             cv2.imshow("Driver Drowsiness Detection", frame)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                 break
     finally:
-        if was_drowsy:
+        if was_drowsy and session_id is not None:
             db.log_event(session_id, "DROWSY", episode_max, episode_alert)
         cam.release()
         cv2.destroyAllWindows()
-        db.end_session(session_id)
+        if session_id is not None:
+            db.end_session(session_id)
         db.close()
 
 
