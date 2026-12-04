@@ -1,3 +1,5 @@
-opencv-python<5
+opencv-contrib-python<5
 numpy
+# 주의: opencv-python 과 opencv-contrib-python 을 같이 설치하면 충돌합니다.
+#       이미 opencv-python 이 있으면 먼저 pip uninstall opencv-python
 # Audio/TTS uses Python's standard library and the OS "say"/"spd-say"/"espeak" command when available.
