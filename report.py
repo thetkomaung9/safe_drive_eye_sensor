@@ -8,6 +8,9 @@ print(f"전체 졸음 이벤트: {total}")
 print(f"WARNING 이벤트: {warnings}")
 print(f"PULL_OVER (안전 정차 필요) 이벤트: {pull_overs}")
 print(f"가장 긴 눈 감김 시간: {longest}초")
+auto, takeover = db.vehicle_summary()
+print(f"자동 정차(비상등 + 갓길) 횟수: {auto}")
+print(f"운전자 직접 개입 횟수: {takeover}")
 
 print("\n=== 등록된 운전자 ===")
 for did, name, created, n_faces, quality in db.list_drivers():
