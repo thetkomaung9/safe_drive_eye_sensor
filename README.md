@@ -17,6 +17,8 @@ alarm.py Alarm 경고음, 음성 안내
 database.py EventDB SQLite: 운전자, 얼굴 샘플, 눈 기준, 세션, 졸음 기록
 enroll.py - 운전자 등록
 main.py - 실시간 감지 실행
+vehicle.py Vehicle 차량 모델(시뮬레이션): 비상등 → 갓길 이동·감속 → 정차
+road_view.py RoadView 도로 시뮬레이션 화면
 report.py - 저장된 기록 보기
 run_valid.py - 실제 웹캠 검증 (조명/안경 조건별 성능 표)
 실행 방법
@@ -28,8 +30,17 @@ python main.py # 2) 얼굴로 운전자 자동 식별 후 감지 (종료: q 또�
 python main.py --driver 이름 # 이름으로 직접 선택
 python main.py --guest # 등록 없이 기본 방식으로 실행
 python report.py # 3) 운전자 / 졸음 기록 보기
+단계별 경고와 자동 정차
+눈 감김 시간 단계 동작
+1.0초 이상 WARNING (졸음) 경고음 + 화면 경고
+2.5초 이상 (또는 30초 안에 3번 반복) PULL_OVER 경고 강한 경고음 + "안전하게 정차하세요" 음성
+4.0초 이상 (ASLEEP_SEC) 잠듦 → 자동 정차 비상등 3초 점멸 → 갓길로 이동하며 감속 → 갓길에 정차 (비상등 유지)
+시뮬레이션 창(Vehicle Simulation)에 도로와 차가 표시됩니다. 끄려면 python main.py --no-sim
+자동 정차가 시작되면 눈을 떠도 멈추지 않습니다. 운전자가 직접 개입하는 경우에만 취소됩니다. 시뮬레이션에서는 c 키 = 운전자가 핸들/브레이크를 잡음(취소), r 키 = 시뮬레이션 초기화
+자동 정차 / 정차 완료 / 운전자 개입은 DB에 기록됩니다 (python report.py).
+주의: 이 코드는 시뮬레이션입니다. 실제 자동차를 제어하는 용도가 아닙니다.
 조정할 값
-main.py: LIMIT_SEC, PULL_OVER_SEC (졸음 판단 시간), ID_THRESHOLD (얼굴 식별 기준, 기본 80)
+main.py: LIMIT_SEC, PULL_OVER_SEC, ASLEEP_SEC (졸음 / 정차 경고 / 잠듦 판단 시간), ID_THRESHOLD (얼굴 식별 기준, 기본 80)
 화면 아래 eye 점수 / thr 기준값을 보면서, 눈을 뜨고 감을 때 점수가 기준값을 오르내리는지 확인하세요.
 등록 결과의 d' 값이 클수록 눈 뜸/감김이 잘 구분됩니다 (2 이상 GOOD, 1~2 FAIR, 1 미만이면 기본 방식으로 동작).
 기록은 drowsiness.db에 저장됩니다 (이전 버전 DB도 자동으로 업그레이드됩니다).
