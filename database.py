@@ -1,4 +1,5 @@
 """SQLite 데이터베이스: 졸음 기록 저장"""
+import json
 import sqlite3
 from datetime import datetime
 
@@ -14,6 +15,15 @@ class EventDB:
         self.conn = sqlite3.connect(path)
         self.conn.execute("""CREATE TABLE IF NOT EXISTS sessions(
             id INTEGER PRIMARY KEY AUTOINCREMENT, start_time TEXT, end_time TEXT)""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS drivers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, created_at TEXT)""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS face_samples(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, driver_id INTEGER, image BLOB,
+            FOREIGN KEY(driver_id) REFERENCES drivers(id))""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS eye_profiles(
+            driver_id INTEGER PRIMARY KEY, layout TEXT, feature TEXT, threshold REAL,
+            open_mean REAL, closed_mean REAL, quality REAL, created_at TEXT,
+            FOREIGN KEY(driver_id) REFERENCES drivers(id))""")
         self.conn.execute("""CREATE TABLE IF NOT EXISTS events(
             id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER,
             time TEXT, event_type TEXT, closed_sec REAL,
@@ -21,6 +31,9 @@ class EventDB:
                 alert_level IS NULL OR alert_level IN ('WARNING', 'PULL_OVER')
             ),
             FOREIGN KEY(session_id) REFERENCES sessions(id))""")
+        session_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(sessions)")}
+        if "driver_id" not in session_cols:
+            self.conn.execute("ALTER TABLE sessions ADD COLUMN driver_id INTEGER")
         columns = {row[1] for row in self.conn.execute("PRAGMA table_info(events)")}
         if "alert_level" not in columns:
             self.conn.execute("ALTER TABLE events ADD COLUMN alert_level TEXT")
@@ -32,8 +45,9 @@ class EventDB:
         )
         self.conn.commit()
 
-    def start_session(self):
-        cur = self.conn.execute("INSERT INTO sessions(start_time) VALUES(?)", (now(),))
+    def start_session(self, driver_id=None):
+        cur = self.conn.execute("INSERT INTO sessions(start_time, driver_id) VALUES(?,?)",
+                                (now(), driver_id))
         self.conn.commit()
         return cur.lastrowid
 
@@ -56,8 +70,10 @@ class EventDB:
     def session_summary(self):
         """세션별 졸음 횟수와 최대 지속 시간"""
         return self.conn.execute("""
-            SELECT s.id, s.start_time, s.end_time, COUNT(e.id), COALESCE(MAX(e.closed_sec), 0)
+            SELECT s.id, s.start_time, s.end_time, COUNT(e.id), COALESCE(MAX(e.closed_sec), 0),
+                   COALESCE(d.name, 'Guest')
             FROM sessions s LEFT JOIN events e ON e.session_id = s.id
+            LEFT JOIN drivers d ON d.id = s.driver_id
             GROUP BY s.id ORDER BY s.id DESC""").fetchall()
 
     def alert_summary(self):
@@ -79,6 +95,61 @@ class EventDB:
         return self.conn.execute(
             f"SELECT {columns} FROM events ORDER BY id DESC LIMIT ?",
             (limit,)).fetchall()
+
+    # ---------- 운전자 등록 (enroll) ----------
+    def add_driver(self, name):
+        """새 운전자 등록. 같은 이름이 있으면 기존 얼굴/눈 데이터를 지우고 다시 등록한다."""
+        row = self.conn.execute("SELECT id FROM drivers WHERE name=?", (name,)).fetchone()
+        if row:
+            driver_id = row[0]
+            self.conn.execute("DELETE FROM face_samples WHERE driver_id=?", (driver_id,))
+            self.conn.execute("DELETE FROM eye_profiles WHERE driver_id=?", (driver_id,))
+        else:
+            driver_id = self.conn.execute("INSERT INTO drivers(name, created_at) VALUES(?,?)",
+                                          (name, now())).lastrowid
+        self.conn.commit()
+        return driver_id
+
+    def add_face_samples(self, driver_id, png_blobs):
+        self.conn.executemany("INSERT INTO face_samples(driver_id, image) VALUES(?,?)",
+                              [(driver_id, b) for b in png_blobs])
+        self.conn.commit()
+
+    def save_eye_profile(self, driver_id, layout, feature, threshold, open_mean, closed_mean, quality):
+        self.conn.execute(
+            """INSERT OR REPLACE INTO eye_profiles(driver_id, layout, feature, threshold,
+               open_mean, closed_mean, quality, created_at) VALUES(?,?,?,?,?,?,?,?)""",
+            (driver_id, json.dumps(layout), feature, threshold, open_mean, closed_mean, quality, now()))
+        self.conn.commit()
+
+    def get_eye_profile(self, driver_id):
+        row = self.conn.execute(
+            "SELECT layout, feature, threshold, quality FROM eye_profiles WHERE driver_id=?",
+            (driver_id,)).fetchone()
+        if row is None:
+            return None
+        return {"layout": json.loads(row[0]), "feature": row[1], "threshold": row[2], "quality": row[3]}
+
+    def get_driver_name(self, driver_id):
+        row = self.conn.execute("SELECT name FROM drivers WHERE id=?", (driver_id,)).fetchone()
+        return row[0] if row else None
+
+    def find_driver(self, name):
+        row = self.conn.execute("SELECT id FROM drivers WHERE name=?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def list_drivers(self):
+        """(id, 이름, 등록일, 얼굴 샘플 수, 눈 보정 품질)"""
+        return self.conn.execute("""
+            SELECT d.id, d.name, d.created_at, COUNT(f.id), p.quality
+            FROM drivers d LEFT JOIN face_samples f ON f.driver_id = d.id
+            LEFT JOIN eye_profiles p ON p.driver_id = d.id
+            GROUP BY d.id ORDER BY d.id""").fetchall()
+
+    def load_face_samples(self):
+        """(이미지 BLOB 리스트, driver_id 리스트)"""
+        rows = self.conn.execute("SELECT image, driver_id FROM face_samples").fetchall()
+        return [r[0] for r in rows], [r[1] for r in rows]
 
     def close(self):
         self.conn.close()
