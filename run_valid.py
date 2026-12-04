@@ -26,10 +26,9 @@ from detector import FaceEyeDetector
 from drowsiness import DrowsinessJudge
 from eye_state import EyeOpenness
 from face_id import FaceIdentifier, crop_face, decode_png
-from main import LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT
+from config import LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT
+from config import VALID_GRACE_SEC as GRACE_SEC, VALID_REST_SEC as REST_SEC
 
-GRACE_SEC = 1.0          # 지시 후 반응 시간: 이 시간 동안은 점수에 넣지 않는다
-REST_SEC = 3.0           # 눈 감김 사이에 눈을 뜨고 쉬는 시간
 CSV_DEFAULT = "validation_results.csv"
 WINDOW = "Validation"
 METHOD_NAMES = {"basic": "기본(Haar)", "personal": "개인맞춤"}

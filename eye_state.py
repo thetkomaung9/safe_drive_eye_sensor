@@ -6,10 +6,11 @@ from collections import deque
 import cv2
 import numpy as np
 
+from config import MIN_QUALITY  # noqa: F401  (d' 가 이 값보다 작으면 기본 방식으로 돌아감)
+
 FEATURES = ("std", "sobel", "dark")
 # 얼굴 상자 안에서 눈의 기본 위치 (x, y, w, h 비율). 검출된 눈이 있으면 그 사람 값으로 대체한다.
 DEFAULT_LAYOUT = {"left": [0.15, 0.28, 0.30, 0.18], "right": [0.55, 0.28, 0.30, 0.18]}
-MIN_QUALITY = 1.0     # d' 가 이 값보다 작으면 이 방법을 믿지 않고 기본 방식(Haar)으로 돌아감
 
 
 def eye_layout_from_detections(samples):

@@ -3,6 +3,8 @@ import json
 import sqlite3
 from datetime import datetime
 
+from config import DB_PATH
+
 
 def now():
     return datetime.now().isoformat(timespec="seconds")
@@ -11,7 +13,7 @@ def now():
 class EventDB:
     ALERT_LEVELS = ("WARNING", "PULL_OVER")
 
-    def __init__(self, path="drowsiness.db"):
+    def __init__(self, path=DB_PATH):
         self.conn = sqlite3.connect(path)
         self.conn.execute("""CREATE TABLE IF NOT EXISTS sessions(
             id INTEGER PRIMARY KEY AUTOINCREMENT, start_time TEXT, end_time TEXT)""")
@@ -152,6 +154,40 @@ class EventDB:
             FROM drivers d LEFT JOIN face_samples f ON f.driver_id = d.id
             LEFT JOIN eye_profiles p ON p.driver_id = d.id
             GROUP BY d.id ORDER BY d.id""").fetchall()
+
+    def driver_info(self, driver_id):
+        row = self.conn.execute("""
+            SELECT d.name, d.created_at, (SELECT COUNT(*) FROM face_samples WHERE driver_id = d.id),
+                   p.feature, p.threshold, p.quality, (SELECT COUNT(*) FROM sessions WHERE driver_id = d.id)
+            FROM drivers d LEFT JOIN eye_profiles p ON p.driver_id = d.id WHERE d.id = ?""", (driver_id,)).fetchone()
+        if row is None:
+            return None
+        keys = ("name", "created_at", "face_samples", "feature", "threshold", "quality", "sessions")
+        return dict(zip(keys, row))
+
+    def rename_driver(self, old, new):
+        """이름 변경. 반환: 성공 True / 옛 이름이 없으면 False. 새 이름이 이미 있으면 ValueError"""
+        if self.find_driver(old) is None:
+            return False
+        if self.find_driver(new) is not None:
+            raise ValueError(f"'{new}' 이름이 이미 있습니다.")
+        self.conn.execute("UPDATE drivers SET name=? WHERE name=?", (new, old))
+        self.conn.commit()
+        return True
+
+    def delete_driver(self, driver_id, delete_history=False):
+        """운전자와 얼굴 사진, 눈 기준값을 삭제한다. 주행 기록은 기본적으로 익명(Guest)으로 남기고,
+        delete_history=True 이면 그 운전자의 세션/졸음 기록도 함께 지운다."""
+        if delete_history:
+            self.conn.execute("DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE driver_id=?)", (driver_id,))
+            self.conn.execute("DELETE FROM sessions WHERE driver_id=?", (driver_id,))
+        else:
+            self.conn.execute("UPDATE sessions SET driver_id=NULL WHERE driver_id=?", (driver_id,))
+        self.conn.execute("DELETE FROM face_samples WHERE driver_id=?", (driver_id,))
+        self.conn.execute("DELETE FROM eye_profiles WHERE driver_id=?", (driver_id,))
+        self.conn.execute("DELETE FROM drivers WHERE id=?", (driver_id,))
+        self.conn.commit()
+        self.conn.execute("VACUUM")   # 지운 얼굴 사진이 파일 안에 남지 않도록 정리
 
     def load_face_samples(self):
         """(이미지 BLOB 리스트, driver_id 리스트)"""

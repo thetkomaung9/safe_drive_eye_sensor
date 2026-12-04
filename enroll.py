@@ -8,14 +8,12 @@ import time
 import cv2
 
 import eye_state
+from config import CLOSED_SECONDS, GRACE_SECONDS, OPEN_SAMPLES
 import face_id
 from camera import Camera
 from database import EventDB
 from detector import FaceEyeDetector
 
-OPEN_SAMPLES = 40      # 눈 뜬 얼굴 샘플 수
-CLOSED_SECONDS = 3.0   # 눈 감고 있는 시간(초)
-GRACE_SECONDS = 1.5    # 눈 감을 준비 시간(초)
 WINDOW = "Driver Enrollment"
 
 

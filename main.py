@@ -11,19 +11,14 @@ from detector import FaceEyeDetector
 from drowsiness import DrowsinessJudge
 from alarm import Alarm
 from database import EventDB
-from eye_state import EyeOpenness, MIN_QUALITY
+import config
+from config import (ASLEEP_SEC, ID_FRAMES, ID_THRESHOLD, ID_TIMEOUT, LIMIT_SEC, MIN_QUALITY,
+                    PULL_OVER_SEC, REPEAT_EVENT_LIMIT, REPEAT_WINDOW_SEC, VEHICLE)
+from eye_state import EyeOpenness
 from road_view import RoadView
 from vehicle import Vehicle
 from face_id import FaceIdentifier, crop_face, decode_png
 
-LIMIT_SEC = 1.0   # 눈이 이 시간 이상 안 보이면 졸음으로 판단 (실험으로 조정)
-PULL_OVER_SEC = 2.5  # 눈이 이 시간 이상 안 보이면 졸음으로 판단하고 안전하게 정차하도록 경고 (실험으로 조정)
-REPEAT_WINDOW_SEC = 30.0
-REPEAT_EVENT_LIMIT = 3
-ID_THRESHOLD = 80.0   # LBPH 거리: 작을수록 닮음. 이 값보다 크면 모르는 사람 (실험으로 조정)
-ID_FRAMES = 15        # 운전자 식별에 사용할 프레임 수
-ID_TIMEOUT = 8.0      # 식별 최대 대기 시간(초)
-ASLEEP_SEC = 4.0      # 눈이 이 시간 이상 감겨 있으면 "잠듦"으로 보고 비상등 + 갓길 자동 정차 시작 (실험으로 조정)
 
 # OpenCV putText 는 한글을 못 그려서 "?????"로 보인다 -> Pillow + 한글 글꼴이 있으면 그걸로 그린다
 FONT_PATHS = [
@@ -136,6 +131,7 @@ def main():
     parser.add_argument("--no-sim", action="store_true", help="차량 시뮬레이션 창 끄기")
     parser.add_argument("--id-threshold", type=float, default=ID_THRESHOLD, help="얼굴 식별 거리 기준")
     args = parser.parse_args()
+    config.validate()
 
     cam, detector, db = Camera(), FaceEyeDetector(), EventDB()
     judge, alarm = DrowsinessJudge(LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT), Alarm()
@@ -165,7 +161,7 @@ def main():
                 print("눈 보정 품질이 낮아 기본 방식(Haar)으로 눈을 판단합니다. 다시 등록해 보세요.")
 
         session_id = db.start_session(driver_id)
-        vehicle, view, last_state = Vehicle(), RoadView(), "CRUISE"
+        vehicle, view, last_state = Vehicle(**VEHICLE), RoadView(), "CRUISE"
         drowsy_events = deque()
         prev = time.time()
         while True:
