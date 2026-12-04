@@ -3,7 +3,8 @@ import cv2
 
 
 class Camera:
-    def __init__(self, index=0, width=640, height=480):
+    def __init__(self, index=0, width=640, height=480, mirror=True):
+        self.mirror = mirror   # 거울처럼 좌우 반전 (등록할 때와 운전할 때 같은 방향이어야 함)
         self.cap = cv2.VideoCapture(index)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
@@ -12,7 +13,9 @@ class Camera:
 
     def read(self):
         ok, frame = self.cap.read()
-        return frame if ok else None
+        if not ok:
+            return None
+        return cv2.flip(frame, 1) if self.mirror else frame
 
     def release(self):
         self.cap.release()

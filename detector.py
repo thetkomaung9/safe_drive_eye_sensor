@@ -16,9 +16,9 @@ class FaceEyeDetector:
         gray = cv2.equalizeHist(gray)
         return cv2.GaussianBlur(gray, (3, 3), 0)
 
-    def detect(self, frame):
+    def detect(self, frame, gray=None):
         """반환: (얼굴 좌표 또는 None, 눈 좌표 리스트)"""
-        gray = self.preprocess(frame)
+        gray = self.preprocess(frame) if gray is None else gray
         faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(80, 80))
         if len(faces) == 0:
             return None, []
