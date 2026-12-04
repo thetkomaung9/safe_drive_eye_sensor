@@ -1,9 +1,11 @@
 """실시간 운전자 졸음 감지 - 실행 파일  (종료: q 또는 ESC)"""
 import argparse
+import os
 import time
 from collections import deque
 
 import cv2
+import numpy as np
 from camera import Camera
 from detector import FaceEyeDetector
 from drowsiness import DrowsinessJudge
@@ -19,6 +21,48 @@ REPEAT_EVENT_LIMIT = 3
 ID_THRESHOLD = 80.0   # LBPH 거리: 작을수록 닮음. 이 값보다 크면 모르는 사람 (실험으로 조정)
 ID_FRAMES = 15        # 운전자 식별에 사용할 프레임 수
 ID_TIMEOUT = 8.0      # 식별 최대 대기 시간(초)
+
+# OpenCV putText 는 한글을 못 그려서 "?????"로 보인다 -> Pillow + 한글 글꼴이 있으면 그걸로 그린다
+FONT_PATHS = [
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",              # macOS
+    "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+    "C:/Windows/Fonts/malgun.ttf",                              # Windows
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",          # Linux
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+]
+_font = None
+
+
+def load_font(size=18):
+    """한글 글꼴을 한 번만 불러온다. 없으면 None."""
+    global _font
+    if _font is None:
+        _font = False
+        try:
+            from PIL import ImageFont
+            for path in FONT_PATHS:
+                if os.path.exists(path):
+                    try:
+                        _font = ImageFont.truetype(path, size)
+                        break
+                    except OSError:
+                        continue
+        except ImportError:
+            pass
+    return _font or None
+
+
+def put_info(frame, text):
+    """화면 아래쪽에 운전자 정보 표시 (한글 지원)"""
+    font = None if text.isascii() else load_font()
+    if font is None:
+        cv2.putText(frame, text, (10, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+        return
+    from PIL import Image, ImageDraw
+    h = frame.shape[0]
+    strip = Image.fromarray(cv2.cvtColor(frame[h - 34:h], cv2.COLOR_BGR2RGB))
+    ImageDraw.Draw(strip).text((10, 5), text, font=font, fill=(255, 255, 255))
+    frame[h - 34:h] = cv2.cvtColor(np.array(strip), cv2.COLOR_RGB2BGR)
 
 
 def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=True, info=""):
@@ -37,7 +81,7 @@ def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=Tru
     cv2.putText(frame, f"{status}  closed: {closed:.1f}s", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
     cv2.putText(frame, f"FPS: {fps:.0f}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
     if info:
-        cv2.putText(frame, info, (10, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+        put_info(frame, info)
     if alert_level == "WARNING":
         cv2.rectangle(frame, (0, 75), (frame.shape[1] - 1, 125), (0, 165, 255), -1)
         cv2.putText(frame, "WARNING: PLEASE STAY ALERT", (15, 108),
@@ -94,6 +138,7 @@ def main():
     try:
         # 1) 운전자 식별 -> 2) 그 사람의 눈 보정값 불러오기
         driver_id, driver_name, openness = None, "Guest", None
+        display_name = driver_name
         if args.driver:
             driver_id = db.find_driver(args.driver)
             if driver_id is None:
@@ -103,6 +148,10 @@ def main():
             driver_id = identify_driver(cam, detector, db, args.id_threshold)
         if driver_id is not None:
             driver_name = db.get_driver_name(driver_id)
+            if not driver_name.isascii() and load_font() is None:   # 한글 글꼴이 없으면 화면엔 번호로 표시
+                display_name = f"Driver #{driver_id}"
+            else:
+                display_name = driver_name
             profile = db.get_eye_profile(driver_id)
             if profile and profile["quality"] >= MIN_QUALITY:
                 openness = EyeOpenness(profile["layout"], profile["feature"], profile["threshold"])
@@ -120,12 +169,12 @@ def main():
             face, eyes = detector.detect(frame, gray)
             if openness is not None and face is not None:     # 이 운전자에 맞춘 눈 뜸/감김 판단
                 eyes_open, score, eyes = openness.update(gray, face)
-                info = f"{driver_name} | eye {score:.2f} / thr {openness.threshold:.2f}"
+                info = f"{display_name} | eye {score:.2f} / thr {openness.threshold:.2f}"
             else:                                             # 기본 방식: 눈이 검출되면 뜬 것
                 if openness is not None:
                     openness.reset()
                 eyes_open = len(eyes) > 0
-                info = f"{driver_name} | basic mode"
+                info = f"{display_name} | basic mode"
             drowsy, closed = judge.update(face is not None, eyes_open)
             t = time.time(); fps = 1 / max(t - prev, 1e-6); prev = t
 
