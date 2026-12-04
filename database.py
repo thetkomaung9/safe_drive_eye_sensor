@@ -70,7 +70,8 @@ class EventDB:
     def session_summary(self):
         """세션별 졸음 횟수와 최대 지속 시간"""
         return self.conn.execute("""
-            SELECT s.id, s.start_time, s.end_time, COUNT(e.id), COALESCE(MAX(e.closed_sec), 0),
+            SELECT s.id, s.start_time, s.end_time, COUNT(CASE WHEN e.event_type = 'DROWSY' THEN 1 END),
+                   COALESCE(MAX(e.closed_sec), 0),
                    COALESCE(d.name, 'Guest')
             FROM sessions s LEFT JOIN events e ON e.session_id = s.id
             LEFT JOIN drivers d ON d.id = s.driver_id
@@ -87,6 +88,12 @@ class EventDB:
             FROM events
             WHERE event_type = 'DROWSY'
         """).fetchone()
+
+    def vehicle_summary(self):
+        """(자동 정차 횟수, 운전자 직접 개입 횟수)"""
+        return self.conn.execute("""
+            SELECT COALESCE(SUM(event_type = 'AUTO_PULL_OVER'), 0),
+                   COALESCE(SUM(event_type = 'DRIVER_TAKEOVER'), 0) FROM events""").fetchone()
 
     def recent_events(self, limit=10, include_alert_level=False):
         columns = "session_id, time, event_type, closed_sec"

@@ -12,6 +12,8 @@ from drowsiness import DrowsinessJudge
 from alarm import Alarm
 from database import EventDB
 from eye_state import EyeOpenness, MIN_QUALITY
+from road_view import RoadView
+from vehicle import Vehicle
 from face_id import FaceIdentifier, crop_face, decode_png
 
 LIMIT_SEC = 1.0   # 눈이 이 시간 이상 안 보이면 졸음으로 판단 (실험으로 조정)
@@ -21,6 +23,7 @@ REPEAT_EVENT_LIMIT = 3
 ID_THRESHOLD = 80.0   # LBPH 거리: 작을수록 닮음. 이 값보다 크면 모르는 사람 (실험으로 조정)
 ID_FRAMES = 15        # 운전자 식별에 사용할 프레임 수
 ID_TIMEOUT = 8.0      # 식별 최대 대기 시간(초)
+ASLEEP_SEC = 4.0      # 눈이 이 시간 이상 감겨 있으면 "잠듦"으로 보고 비상등 + 갓길 자동 정차 시작 (실험으로 조정)
 
 # OpenCV putText 는 한글을 못 그려서 "?????"로 보인다 -> Pillow + 한글 글꼴이 있으면 그걸로 그린다
 FONT_PATHS = [
@@ -65,7 +68,7 @@ def put_info(frame, text):
     frame[h - 34:h] = cv2.cvtColor(np.array(strip), cv2.COLOR_RGB2BGR)
 
 
-def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=True, info=""):
+def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=True, info="", vehicle_text=""):
     color = (
         (0, 0, 255) if alert_level == "PULL_OVER"
         else (0, 165, 255) if alert_level == "WARNING"
@@ -82,6 +85,8 @@ def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=Tru
     cv2.putText(frame, f"FPS: {fps:.0f}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
     if info:
         put_info(frame, info)
+    if vehicle_text:
+        cv2.putText(frame, vehicle_text, (frame.shape[1] - 330, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 170, 255), 2)
     if alert_level == "WARNING":
         cv2.rectangle(frame, (0, 75), (frame.shape[1] - 1, 125), (0, 165, 255), -1)
         cv2.putText(frame, "WARNING: PLEASE STAY ALERT", (15, 108),
@@ -128,6 +133,7 @@ def main():
     parser = argparse.ArgumentParser(description="실시간 운전자 졸음 감지")
     parser.add_argument("--driver", help="이름으로 운전자 직접 선택 (얼굴 식별 건너뜀)")
     parser.add_argument("--guest", action="store_true", help="등록 없이 기본 방식으로 실행")
+    parser.add_argument("--no-sim", action="store_true", help="차량 시뮬레이션 창 끄기")
     parser.add_argument("--id-threshold", type=float, default=ID_THRESHOLD, help="얼굴 식별 거리 기준")
     args = parser.parse_args()
 
@@ -159,6 +165,7 @@ def main():
                 print("눈 보정 품질이 낮아 기본 방식(Haar)으로 눈을 판단합니다. 다시 등록해 보세요.")
 
         session_id = db.start_session(driver_id)
+        vehicle, view, last_state = Vehicle(), RoadView(), "CRUISE"
         drowsy_events = deque()
         prev = time.time()
         while True:
@@ -176,7 +183,7 @@ def main():
                 eyes_open = len(eyes) > 0
                 info = f"{display_name} | basic mode"
             drowsy, closed = judge.update(face is not None, eyes_open)
-            t = time.time(); fps = 1 / max(t - prev, 1e-6); prev = t
+            t = time.time(); dt = t - prev; fps = 1 / max(dt, 1e-6); prev = t
 
             if drowsy:
                 while drowsy_events and t - drowsy_events[0] > REPEAT_WINDOW_SEC:
@@ -196,10 +203,26 @@ def main():
                 episode_max, episode_alert = 0.0, None
             was_drowsy = drowsy
 
-            draw(frame, face, eyes, drowsy, closed, fps, episode_alert if drowsy else None, eyes_open, info)
+            # 잠듦(눈 감김이 ASLEEP_SEC 이상) -> 비상등 + 갓길 자동 정차 시작
+            if drowsy and closed >= ASLEEP_SEC and vehicle.trigger_emergency():
+                db.log_event(session_id, "AUTO_PULL_OVER", closed, "PULL_OVER")
+            vehicle.update(dt)
+            if vehicle.state == Vehicle.STOPPED and last_state != Vehicle.STOPPED:
+                db.log_event(session_id, "VEHICLE_STOPPED", 0.0)
+            last_state = vehicle.state
+
+            draw(frame, face, eyes, drowsy, closed, fps, episode_alert if drowsy else None, eyes_open, info,
+                 "" if vehicle.state == Vehicle.CRUISE else f"CAR: {vehicle.state}")
             cv2.imshow("Driver Drowsiness Detection", frame)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+            if not args.no_sim:
+                cv2.imshow("Vehicle Simulation", view.render(vehicle))
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
                 break
+            if key == ord("c") and vehicle.cancel():        # 운전자가 직접 핸들/브레이크를 잡음
+                db.log_event(session_id, "DRIVER_TAKEOVER", 0.0)
+            elif key == ord("r"):
+                vehicle.reset(); last_state = vehicle.state
     finally:
         if was_drowsy and session_id is not None:
             db.log_event(session_id, "DROWSY", episode_max, episode_alert)
