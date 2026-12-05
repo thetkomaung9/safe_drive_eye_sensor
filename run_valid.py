@@ -81,13 +81,12 @@ def overlay(frame, lines, color):
 
 def cue_sound(truth):
     """눈 감기/뜨기 지시 소리. 눈을 감으면 화면 글자를 볼 수 없으므로 소리가 필수.
-    macOS: 시스템 효과음(감기=낮은 Basso, 뜨기=맑은 Glass) + 음성(close / open). 그 외: 터미널 벨."""
+    macOS: say 로 'close' / 'open' 만 즉시 말한다 (효과음을 먼저 길게 틀면 지시가 1초 이상 늦어짐).
+    그 외: 터미널 벨."""
     import subprocess
     if sys.platform == "darwin":
-        sound = "/System/Library/Sounds/" + ("Basso.aiff" if truth == "closed" else "Glass.aiff")
-        word = "close" if truth == "closed" else "open"
         try:
-            subprocess.Popen(f'afplay "{sound}"; say -r 220 {word}', shell=True,
+            subprocess.Popen(["say", "-r", "260", "close" if truth == "closed" else "open"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         except OSError:
