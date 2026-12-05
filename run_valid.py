@@ -79,6 +79,22 @@ def overlay(frame, lines, color):
     cv2.imshow(WINDOW, frame)
 
 
+def cue_sound(truth):
+    """눈 감기/뜨기 지시 소리. 눈을 감으면 화면 글자를 볼 수 없으므로 소리가 필수.
+    macOS: 시스템 효과음(감기=낮은 Basso, 뜨기=맑은 Glass) + 음성(close / open). 그 외: 터미널 벨."""
+    import subprocess
+    if sys.platform == "darwin":
+        sound = "/System/Library/Sounds/" + ("Basso.aiff" if truth == "closed" else "Glass.aiff")
+        word = "close" if truth == "closed" else "open"
+        try:
+            subprocess.Popen(f'afplay "{sound}"; say -r 220 {word}', shell=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            pass
+    print("\a" if truth == "closed" else "\a\a", end="", flush=True)
+
+
 def method_names(openness, ear_det):
     return ["basic"] + (["personal"] if openness else []) + (["ear"] if ear_det is not None else [])
 
@@ -94,8 +110,7 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
     prev = {n: False for n in names}
     hit = {n: None for n in names}
     t0 = time.time()
-    if truth == "closed":
-        print("\a", end="", flush=True)                       # 눈 감으라는 신호음
+    cue_sound(truth)          # 눈을 감고 있으면 화면이 안 보이므로 '소리'로 지시한다
     while True:
         frame = cam.read()
         if frame is None:
@@ -154,7 +169,7 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
             x, y, w, h = [int(v) for v in face]
             cv2.rectangle(shown, (x, y), (x + w, y + h), (255, 120, 0), 2)
         left = max(GRACE_SEC + seconds - el, 0)
-        cue = "CLOSE YOUR EYES!" if truth == "closed" else "EYES OPEN (blink normally)"
+        cue = "CLOSE YOUR EYES!" if truth == "closed" else "OPEN YOUR EYES WIDE! (blink normally)"
         color = (0, 0, 255) if truth == "closed" else (0, 200, 0)
         state = " | ".join(f"{n}:{'LOST' if not found[n] else 'CLOSED' if not eyes_open[n] else 'open'}" for n in names)
         overlay(shown, [f"{label}  {cue}", f"{left:.1f}s left" + ("  (get ready)" if not scoring else ""), state], color)
@@ -225,7 +240,7 @@ def run_validation(args):
         st = new_stats(names)
         plan = [("open", args.open_seconds, "[1] OPEN")]
         for i in range(args.reps):
-            plan += [("closed", args.closed_seconds, f"[{i + 1}/{args.reps}] CLOSED"), ("open", REST_SEC, f"[{i + 1}/{args.reps}] REST")]
+            plan += [("closed", args.closed_seconds, f"[{i + 1}/{args.reps}] CLOSED"), ("open", REST_SEC, f"[{i + 1}/{args.reps}] OPEN")]
         total = sum(GRACE_SEC + s for _, s, _ in plan)
         print(f"조건: 조명={args.lighting}, 안경={args.glasses} | 예상 소요 약 {total:.0f}초")
         wait_space(cam, [f"Lighting: {args.lighting}  Glasses: {args.glasses}",
