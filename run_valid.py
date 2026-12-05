@@ -4,11 +4,12 @@
   python run_valid.py --report                                          # 결과 표 만들기
 
 측정 방법: 화면 지시에 따라 '눈 뜸' / '눈 감김'을 번갈아 한다. 지시가 곧 정답(ground truth)이다.
-같은 영상으로 두 방법을 동시에 비교한다.
+같은 영상으로 세 방법을 동시에 비교한다.
   - basic   : Haar 눈 검출만 사용 (기본 방식)
-  - personal: 등록된 운전자 맞춤 눈 기준 사용 (enroll.py 로 등록 필요)
+  - personal: 등록된 운전자 맞춤 Sobel/어두운 픽셀 기준 (enroll.py 로 등록 필요)
+  - ear     : Face Landmarker 눈 랜드마크 EAR (mediapipe + face_landmarker.task 필요, 개인 기준 있으면 사용)
 지표: Precision / Recall / F1 / 정확도 / 오경보 횟수 / 경고 성공률 / 경고까지 걸린 시간 / 얼굴 식별률 / FPS
-(양성 = 눈 감김. 얼굴이 안 보이면 시스템처럼 '감김'으로 취급한다.)"""
+(양성 = 눈 감김. 수업 원칙: 얼굴/눈을 못 찾은 프레임은 '감김'이 아니라 '미검출(lost)'로 따로 센다 -> 한계 분석 자료)"""
 import argparse
 import csv
 import os
@@ -25,15 +26,16 @@ from database import EventDB
 from detector import FaceEyeDetector
 from drowsiness import DrowsinessJudge
 from eye_state import EyeOpenness
+from ear_state import LandmarkEAR, EarOpenness
 from face_id import FaceIdentifier, crop_face, decode_png
-from config import LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT
+from config import EAR_DEFAULT_THRESHOLD, EAR_MIN_QUALITY, EAR_SMOOTH, LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT
 from config import VALID_GRACE_SEC as GRACE_SEC, VALID_REST_SEC as REST_SEC
 
 CSV_DEFAULT = "validation_results.csv"
 WINDOW = "Validation"
-METHOD_NAMES = {"basic": "기본(Haar)", "personal": "개인맞춤"}
+METHOD_NAMES = {"basic": "기본(Haar)", "personal": "개인맞춤(Sobel)", "ear": "EAR(랜드마크)"}
 FIELDS = ["time", "driver", "lighting", "glasses", "method", "brightness", "frames_open", "frames_closed",
-          "tp", "fp", "tn", "fn", "false_alarms", "reps_total", "reps_hit", "mean_delay", "id_total",
+          "tp", "fp", "tn", "fn", "lost", "false_alarms", "reps_total", "reps_hit", "mean_delay", "id_total",
           "id_ok", "id_dist", "d_prime", "fps", "env"]
 
 
@@ -77,12 +79,18 @@ def overlay(frame, lines, color):
     cv2.imshow(WINDOW, frame)
 
 
-def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, label):
+def method_names(openness, ear_det):
+    return ["basic"] + (["personal"] if openness else []) + (["ear"] if ear_det is not None else [])
+
+
+def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, label, ear_det=None, ear_open=None):
     """한 구간(눈 뜸 또는 눈 감김)을 측정해서 통계 st 에 더한다."""
-    names = ["basic"] + (["personal"] if openness else [])
+    names = method_names(openness, ear_det)
     judges = {n: DrowsinessJudge(LIMIT_SEC, PULL_OVER_SEC, REPEAT_EVENT_LIMIT) for n in names}
     if openness:
         openness.reset()
+    if ear_open:
+        ear_open.reset()
     prev = {n: False for n in names}
     hit = {n: None for n in names}
     t0 = time.time()
@@ -98,10 +106,18 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
         gray = det.preprocess(frame)
         face, eyes = det.detect(frame, gray)
         eyes_open = {"basic": len(eyes) > 0}
+        found = {n: face is not None for n in names}
         if openness:
             eyes_open["personal"] = openness.update(gray, face)[0] if face is not None else False
             if face is None:
                 openness.reset()
+        if ear_det is not None:
+            ear_val, _ = ear_det.measure(frame)
+            found["ear"] = ear_val is not None
+            if ear_val is None:
+                ear_open.reset(); eyes_open["ear"] = True
+            else:
+                eyes_open["ear"] = ear_open.update(ear_val)[0]
         scoring = el >= GRACE_SEC
         if face is not None:
             fx, fy, fw, fh = [int(v) for v in face]
@@ -113,11 +129,13 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
                 st["id_total"] += 1; st["id_ok"] += int(label_id == driver_id); st["id_dist"].append(dist)
         st["frames"] += 1
         for n in names:
-            drowsy, _ = judges[n].update(face is not None, eyes_open[n], now)
-            pred_closed = not (face is not None and eyes_open[n])
+            drowsy, _ = judges[n].update(found[n], eyes_open[n], now)
+            pred_closed = not eyes_open[n]
             m = st[n]
             if scoring:
-                if truth == "closed":
+                if not found[n]:                              # 미검출은 '감김'이 아님 -> 따로 센다
+                    m["lost"] += 1
+                elif truth == "closed":
                     m["tp" if pred_closed else "fn"] += 1
                 else:
                     m["fp" if pred_closed else "tn"] += 1
@@ -134,7 +152,7 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
         left = max(GRACE_SEC + seconds - el, 0)
         cue = "CLOSE YOUR EYES!" if truth == "closed" else "EYES OPEN (blink normally)"
         color = (0, 0, 255) if truth == "closed" else (0, 200, 0)
-        state = " | ".join(f"{n}:{'CLOSED' if (face is None or not eyes_open[n]) else 'open'}" for n in names)
+        state = " | ".join(f"{n}:{'LOST' if not found[n] else 'CLOSED' if not eyes_open[n] else 'open'}" for n in names)
         overlay(shown, [f"{label}  {cue}", f"{left:.1f}s left" + ("  (get ready)" if not scoring else ""), state], color)
         if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
             raise KeyboardInterrupt
@@ -148,14 +166,14 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
 def new_stats(names):
     st = {"brightness": [], "frames": 0, "id_total": 0, "id_ok": 0, "id_dist": []}
     for n in names:
-        st[n] = {"tp": 0, "fp": 0, "tn": 0, "fn": 0, "false_alarms": 0, "reps_total": 0, "reps_hit": 0, "delays": []}
+        st[n] = {"tp": 0, "fp": 0, "tn": 0, "fn": 0, "lost": 0, "false_alarms": 0, "reps_total": 0, "reps_hit": 0, "delays": []}
     return st
 
 
 def run_validation(args):
     cam, det, db = Camera(), FaceEyeDetector(), EventDB()
-    openness = identifier = driver_id = None
-    d_prime = ""
+    openness = identifier = driver_id = ear_det = ear_open = None
+    d_prime = ear_q = ""
     try:
         if args.driver:
             driver_id = db.find_driver(args.driver)
@@ -167,7 +185,18 @@ def run_validation(args):
                 d_prime = round(profile["quality"], 2)
                 blobs, labels = db.load_face_samples()
                 identifier = FaceIdentifier([decode_png(b) for b in blobs], labels)
-        names = ["basic"] + (["personal"] if openness else [])
+        try:                                                   # EAR: 모델/mediapipe 가 있으면 함께 측정
+            ear_det = LandmarkEAR()
+            ep = db.get_ear_profile(driver_id) if driver_id else None
+            usable = bool(ep and ep["quality"] >= EAR_MIN_QUALITY)
+            ear_open = EarOpenness(ep["threshold"] if usable else EAR_DEFAULT_THRESHOLD, EAR_SMOOTH)
+            ear_q = round(ep["quality"], 2) if ep else ""
+            if not usable:
+                print(f"EAR 개인 기준이 없어 기본값 {EAR_DEFAULT_THRESHOLD} 로 측정합니다.")
+        except RuntimeError as exc:
+            print(f"EAR 방식은 건너뜁니다: {exc}")
+        names = method_names(openness, ear_det)
+        id_name = "personal" if openness else None
         st = new_stats(names)
         plan = [("open", args.open_seconds, "[1] OPEN")]
         for i in range(args.reps):
@@ -178,15 +207,20 @@ def run_validation(args):
                          "Follow the on-screen cue. Eyes OPEN / CLOSED."])
         t_start = time.time()
         for truth, seconds, label in plan:
-            run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, label)
+            run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, label, ear_det, ear_open)
         fps = st["frames"] / max(time.time() - t_start, 1e-6)
         env = environment(cam)
     except KeyboardInterrupt:
         print("중단했습니다. 이번 측정은 저장하지 않습니다.")
         return
     finally:
+        if ear_det is not None:
+            ear_det.close()
         cam.release(); cv2.destroyAllWindows(); db.close()
 
+    if os.path.exists(args.csv) and open(args.csv, encoding="utf-8").readline().strip().split(",") != FIELDS:
+        print(f"{args.csv} 는 이전 형식입니다(열이 다름). 파일 이름을 바꿔 두고(예: validation_old.csv) 다시 측정하세요.")
+        return
     new_file = not os.path.exists(args.csv)
     with open(args.csv, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
@@ -199,12 +233,12 @@ def run_validation(args):
                    "lighting": args.lighting, "glasses": args.glasses, "method": n,
                    "brightness": round(float(np.mean(st["brightness"])), 1) if st["brightness"] else "",
                    "frames_open": m["tn"] + m["fp"], "frames_closed": m["tp"] + m["fn"],
-                   "tp": m["tp"], "fp": m["fp"], "tn": m["tn"], "fn": m["fn"], "false_alarms": m["false_alarms"],
+                   "tp": m["tp"], "fp": m["fp"], "tn": m["tn"], "fn": m["fn"], "lost": m["lost"], "false_alarms": m["false_alarms"],
                    "reps_total": m["reps_total"], "reps_hit": m["reps_hit"],
                    "mean_delay": round(float(np.mean(m["delays"])), 2) if m["delays"] else "",
-                   "id_total": st["id_total"] if n == "personal" else 0, "id_ok": st["id_ok"] if n == "personal" else 0,
-                   "id_dist": round(float(np.mean(st["id_dist"])), 1) if st["id_dist"] and n == "personal" else "",
-                   "d_prime": d_prime if n == "personal" else "", "fps": round(fps, 1), "env": env}
+                   "id_total": st["id_total"] if n == id_name else 0, "id_ok": st["id_ok"] if n == id_name else 0,
+                   "id_dist": round(float(np.mean(st["id_dist"])), 1) if st["id_dist"] and n == id_name else "",
+                   "d_prime": d_prime if n == "personal" else ear_q if n == "ear" else "", "fps": round(fps, 1), "env": env}
             w.writerow(row)
             print(f"[{METHOD_NAMES[n]}] P={p:.2f} R={r:.2f} F1={f1:.2f} 정확도={acc:.2f} "
                   f"오경보={m['false_alarms']} 경고성공={m['reps_hit']}/{m['reps_total']}")
@@ -222,30 +256,31 @@ def report(csv_path, out_path="validation_report.md"):
 
     def summarize(rs):
         s = {k: sum(int(r[k] or 0) for r in rs) for k in ("tp", "fp", "tn", "fn", "false_alarms", "reps_total",
-                                                         "reps_hit", "id_total", "id_ok")}
+                                                         "reps_hit", "id_total", "id_ok", "lost")}
         p, rc, f1, acc = metrics(s["tp"], s["fp"], s["tn"], s["fn"])
         dl = [(float(r["mean_delay"]), int(r["reps_hit"])) for r in rs if r["mean_delay"] not in ("", None) and int(r["reps_hit"])]
         delay = sum(d * n for d, n in dl) / sum(n for _, n in dl) if dl else None
         br = [float(r["brightness"]) for r in rs if r["brightness"]]
         return {"p": p, "r": rc, "f1": f1, "acc": acc, "fa": s["false_alarms"], "hit": f"{s['reps_hit']}/{s['reps_total']}",
                 "delay": f"{delay:.2f}" if delay is not None else "-", "bright": f"{np.mean(br):.0f}" if br else "-",
-                "id": f"{s['id_ok'] / s['id_total'] * 100:.0f}%" if s["id_total"] else "-", "runs": len(rs)}
+                "id": f"{s['id_ok'] / s['id_total'] * 100:.0f}%" if s["id_total"] else "-", "runs": len(rs),
+                "lost": f"{s['lost'] / max(s['lost'] + s['tp'] + s['fp'] + s['tn'] + s['fn'], 1) * 100:.1f}%"}
 
-    head = ("| 조명 | 안경 | 방법 | 얼굴 밝기 | Precision | Recall | F1 | 정확도 | 오경보(횟수) | 경고 성공 | 경고 지연(초) | 얼굴 식별 | 측정 횟수 |\n"
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    head = ("| 조명 | 안경 | 방법 | 얼굴 밝기 | Precision | Recall | F1 | 정확도 | 오경보(횟수) | 경고 성공 | 경고 지연(초) | 얼굴 식별 | 미검출 프레임 | 측정 횟수 |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     lines = []
     for (light, gl, method), rs in sorted(groups.items()):
         x = summarize(rs)
         lines.append(f"| {light} | {gl} | {METHOD_NAMES.get(method, method)} | {x['bright']} | {x['p']:.2f} | {x['r']:.2f} | "
-                     f"{x['f1']:.2f} | {x['acc']:.2f} | {x['fa']} | {x['hit']} | {x['delay']} | {x['id']} | {x['runs']} |")
-    for method in ("basic", "personal"):
+                     f"{x['f1']:.2f} | {x['acc']:.2f} | {x['fa']} | {x['hit']} | {x['delay']} | {x['id']} | {x['lost']} | {x['runs']} |")
+    for method in ("basic", "personal", "ear"):
         rs = [r for r in rows if r["method"] == method]
         if rs:
             x = summarize(rs)
             lines.append(f"| **전체** | - | **{METHOD_NAMES[method]}** | {x['bright']} | {x['p']:.2f} | {x['r']:.2f} | {x['f1']:.2f} | "
-                         f"{x['acc']:.2f} | {x['fa']} | {x['hit']} | {x['delay']} | {x['id']} | {x['runs']} |")
+                         f"{x['acc']:.2f} | {x['fa']} | {x['hit']} | {x['delay']} | {x['id']} | {x['lost']} | {x['runs']} |")
     text = ("# 졸음 감지 검증 결과\n\n- 양성 = 눈 감김. Precision = TP/(TP+FP), Recall = TP/(TP+FN), "
-            "F1 = 2PR/(P+R)\n- 경고 지연 = '눈 감으세요' 지시 후 졸음 경고가 울릴 때까지 걸린 시간 (사람 반응 시간 포함)\n\n"
+            "F1 = 2PR/(P+R)\n- 미검출 프레임 = 얼굴/랜드마크를 못 찾은 비율 (눈 감김으로 세지 않고 별도 집계)\n- 경고 지연 = '눈 감으세요' 지시 후 졸음 경고가 울릴 때까지 걸린 시간 (사람 반응 시간 포함)\n\n"
             + head + "\n" + "\n".join(lines) + f"\n\n## 검증 환경\n{rows[-1]['env']}\n")
     print(text)
     with open(out_path, "w", encoding="utf-8") as f:

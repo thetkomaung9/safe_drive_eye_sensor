@@ -25,6 +25,7 @@
 | road_view.py | RoadView | 도로 시뮬레이션 화면 |
 | config.py | - | 모든 설정값(시간 기준, 식별 기준 등)을 한곳에 모음 |
 | manage_drivers.py | - | 운전자 목록 / 정보 / 이름 변경 / 삭제 |
+| show_pipeline.py | - | 영상처리 9단계를 한 장으로 시각화 (발표/보고서 그림) |
 | report.py | - | 저장된 기록 보기 |
 | run_valid.py | - | 실제 웹캠 검증 (조명/안경 조건별 성능 표) |
 
@@ -91,3 +92,23 @@ python manage_drivers.py delete 이름 --delete-history   # 주행/졸음 기록
 python -m unittest discover -s tests -t . -v
 ```
 졸음 판단, 차량 시뮬레이션, 데이터베이스(예전 DB 업그레이드 포함), 눈 보정, 얼굴 식별, 설정값을 카메라 없이 자동으로 검사합니다.
+
+## 영상처리 단계 시각화 (show_pipeline.py)
+```
+python show_pipeline.py                      # 웹캠 실시간, s = 그림 저장, q = 종료
+python show_pipeline.py --image 사진.jpg      # 사진 한 장 -> pipeline_demo.png
+```
+원본 -> 그레이스케일 -> 히스토그램 평활화 -> 가우시안 블러 -> Haar 얼굴/눈 영역 -> 눈 확대 -> Sobel 경계 -> 어두운 픽셀 이진화 -> LBP 질감
+
+## EAR 방식 추가 (수업 자료 반영)
+
+수업 흐름: Haar 얼굴/눈 → Face Landmarker(478점) → **EAR** → 시간 누적 → 경고
+
+- `ear_state.py` : 눈 6점으로 EAR 계산, 운전자별 기준값(뜸/감김 샘플, d' 품질) 보정
+- 등록(`enroll.py`)할 때 EAR 도 함께 저장 → `python manage_drivers.py info 이름` 에서 확인
+- `python main.py --method auto|ear|personal|haar` (auto: EAR → Sobel → Haar 순서로 사용)
+- **얼굴/눈을 못 찾은 것(FACE LOST)은 눈 감김이 아니다**: 경고 문구만 표시하고 자동 정차는 하지 않음
+- `python run_valid.py` 는 Haar / 개인 Sobel / EAR 세 방법을 같은 영상으로 동시에 비교 (미검출 프레임 별도 집계)
+- 필요: `pip install "mediapipe>=0.10.14,<0.11"` 과 프로젝트 폴더의 `face_landmarker.task`
+  (모델 다운로드: https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
+- 주의: 교육용 시뮬레이션입니다. 임계값은 안전 기준이 아니며 실제 차량/운전자 안전 장치에 사용하지 마세요.

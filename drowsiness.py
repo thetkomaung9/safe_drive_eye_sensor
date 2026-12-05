@@ -1,4 +1,7 @@
-"""졸음 판단: 눈이 안 보이거나 얼굴이 벗어난 시간을 잰다"""
+"""졸음 판단: 눈이 감겨 있는 시간을 잰다.
+수업 자료(슬라이드 3, 18)의 원칙: "눈/얼굴을 못 찾은 것"과 "눈이 감긴 것"은 다르다.
+ - 얼굴은 보이는데 눈이 감김      -> 눈 감김 시간(closed)에 더한다
+ - 얼굴 자체가 안 보임(FACE LOST) -> 눈 감김으로 세지 않고, 따로 시간(face_lost_seconds)만 잰다"""
 import time
 
 
@@ -11,13 +14,20 @@ class DrowsinessJudge:
         self.pull_over_sec = pull_over_sec
         self.repeat_event_limit = repeat_event_limit
         self.closed_since = None
+        self.lost_since = None
+        self.face_lost_seconds = 0.0
 
-    def update(self, face_found, eyes_found, now=None):
-        """반환: (졸음 여부, 눈/얼굴이 안 보인 시간(초))"""
+    def update(self, face_found, eyes_open, now=None):
+        """반환: (졸음 여부, 눈이 연속으로 감긴 시간(초))"""
         now = time.time() if now is None else now
-        # 얼굴이 보이고 눈도 보일 때만 정상 상태로 초기화
-        # (얼굴이 돌아가거나 안 보이면 head turn / gaze away로 간주하고 시간 누적)
-        if face_found and eyes_found:
+        if not face_found:                          # 얼굴 미검출: 눈 감김이 아님
+            self.closed_since = None
+            if self.lost_since is None:
+                self.lost_since = now
+            self.face_lost_seconds = now - self.lost_since
+            return False, 0.0
+        self.lost_since, self.face_lost_seconds = None, 0.0
+        if eyes_open:
             self.closed_since = None
             return False, 0.0
         if self.closed_since is None:

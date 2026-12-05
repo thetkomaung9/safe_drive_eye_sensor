@@ -26,6 +26,9 @@ class EventDB:
             driver_id INTEGER PRIMARY KEY, layout TEXT, feature TEXT, threshold REAL,
             open_mean REAL, closed_mean REAL, quality REAL, created_at TEXT,
             FOREIGN KEY(driver_id) REFERENCES drivers(id))""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS ear_profiles(
+            driver_id INTEGER PRIMARY KEY, threshold REAL, open_mean REAL, closed_mean REAL,
+            quality REAL, created_at TEXT, FOREIGN KEY(driver_id) REFERENCES drivers(id))""")
         self.conn.execute("""CREATE TABLE IF NOT EXISTS events(
             id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER,
             time TEXT, event_type TEXT, closed_sec REAL,
@@ -113,6 +116,7 @@ class EventDB:
             driver_id = row[0]
             self.conn.execute("DELETE FROM face_samples WHERE driver_id=?", (driver_id,))
             self.conn.execute("DELETE FROM eye_profiles WHERE driver_id=?", (driver_id,))
+            self.conn.execute("DELETE FROM ear_profiles WHERE driver_id=?", (driver_id,))
         else:
             driver_id = self.conn.execute("INSERT INTO drivers(name, created_at) VALUES(?,?)",
                                           (name, now())).lastrowid
@@ -138,6 +142,20 @@ class EventDB:
         if row is None:
             return None
         return {"layout": json.loads(row[0]), "feature": row[1], "threshold": row[2], "quality": row[3]}
+
+    def save_ear_profile(self, driver_id, threshold, open_mean, closed_mean, quality):
+        self.conn.execute(
+            """INSERT OR REPLACE INTO ear_profiles(driver_id, threshold, open_mean, closed_mean, quality, created_at)
+               VALUES(?,?,?,?,?,?)""", (driver_id, threshold, open_mean, closed_mean, quality, now()))
+        self.conn.commit()
+
+    def get_ear_profile(self, driver_id):
+        row = self.conn.execute(
+            "SELECT threshold, open_mean, closed_mean, quality FROM ear_profiles WHERE driver_id=?",
+            (driver_id,)).fetchone()
+        if row is None:
+            return None
+        return {"threshold": row[0], "open_mean": row[1], "closed_mean": row[2], "quality": row[3]}
 
     def get_driver_name(self, driver_id):
         row = self.conn.execute("SELECT name FROM drivers WHERE id=?", (driver_id,)).fetchone()
@@ -185,6 +203,7 @@ class EventDB:
             self.conn.execute("UPDATE sessions SET driver_id=NULL WHERE driver_id=?", (driver_id,))
         self.conn.execute("DELETE FROM face_samples WHERE driver_id=?", (driver_id,))
         self.conn.execute("DELETE FROM eye_profiles WHERE driver_id=?", (driver_id,))
+        self.conn.execute("DELETE FROM ear_profiles WHERE driver_id=?", (driver_id,))
         self.conn.execute("DELETE FROM drivers WHERE id=?", (driver_id,))
         self.conn.commit()
         self.conn.execute("VACUUM")   # 지운 얼굴 사진이 파일 안에 남지 않도록 정리

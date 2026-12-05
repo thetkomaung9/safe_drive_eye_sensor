@@ -32,6 +32,9 @@ def cmd_info(db, args):
     print(f"이름: {info['name']} (id={driver_id})\n등록일: {info['created_at']}\n얼굴 샘플: {info['face_samples']}장")
     if info["feature"] is not None:
         print(f"눈 측정 방법: {info['feature']}  기준값: {info['threshold']:.3f}  품질 d'={info['quality']:.2f}")
+    ear = db.get_ear_profile(driver_id)
+    if ear is not None:
+        print(f"EAR 기준값: {ear['threshold']:.3f}  (뜸 {ear['open_mean']:.3f} / 감김 {ear['closed_mean']:.3f})  품질 d'={ear['quality']:.2f}")
     print(f"주행 세션 수: {info['sessions']}")
     return 0
 

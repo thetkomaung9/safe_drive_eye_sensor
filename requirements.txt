@@ -1,5 +1,6 @@
 opencv-contrib-python<5
 numpy
+mediapipe>=0.10.14,<0.11   # EAR(눈 랜드마크) 방식. face_landmarker.task 모델 파일이 프로젝트 폴더에 필요
 pillow   # 화면에 한글 이름을 그릴 때 사용 (없어도 동작, 이름 대신 번호 표시)
 # 주의: opencv-python 과 opencv-contrib-python 을 같이 설치하면 충돌합니다.
 #       이미 opencv-python 이 있으면 먼저 pip uninstall opencv-python

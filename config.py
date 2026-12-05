@@ -17,6 +17,15 @@ ID_TIMEOUT = 8.0           # 식별 최대 대기 시간(초)
 # ---- 눈 보정 ----
 MIN_QUALITY = 1.0          # 등록 품질 d' 가 이 값보다 작으면 기본(Haar) 방식 사용
 
+# ---- EAR (MediaPipe Face Landmarker, 눈 랜드마크 6점) ----
+EAR_MODEL_PATH = "face_landmarker.task"   # 프로젝트 폴더에 두는 모델 파일
+EAR_DEFAULT_THRESHOLD = 0.21               # 등록 정보가 없을 때 쓰는 교육용 기본값 (안전 기준 아님)
+EAR_MIN_QUALITY = 1.5                      # 등록 품질 d' 가 이 값보다 작으면 EAR 맞춤 기준을 쓰지 않음
+EAR_SMOOTH = 3                             # 최근 N프레임 중간값으로 EAR 떨림 줄이기
+
+# ---- 얼굴 미검출 ----
+FACE_LOST_SEC = 2.0        # 얼굴이 이 시간 이상 안 보이면 "FACE LOST" 경고 (눈 감김으로 세지 않음!)
+
 # ---- 운전자 등록 (enroll.py) ----
 OPEN_SAMPLES = 40          # 눈 뜬 얼굴 샘플 수
 CLOSED_SECONDS = 3.0       # 눈 감고 있는 시간(초)
@@ -39,5 +48,7 @@ def validate():
     if not (0 < LIMIT_SEC < PULL_OVER_SEC < ASLEEP_SEC):
         raise ValueError("config 오류: 0 < LIMIT_SEC < PULL_OVER_SEC < ASLEEP_SEC 이어야 합니다 "
                          f"(현재 {LIMIT_SEC}, {PULL_OVER_SEC}, {ASLEEP_SEC})")
+    if FACE_LOST_SEC <= 0 or EAR_SMOOTH < 1:
+        raise ValueError("config 오류: FACE_LOST_SEC > 0, EAR_SMOOTH >= 1 이어야 합니다")
     if ID_THRESHOLD <= 0 or ID_FRAMES < 1:
         raise ValueError("config 오류: ID_THRESHOLD > 0, ID_FRAMES >= 1 이어야 합니다")

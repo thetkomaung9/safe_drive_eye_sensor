@@ -8,6 +8,7 @@ import time
 import cv2
 
 import eye_state
+import ear_state
 from config import CLOSED_SECONDS, GRACE_SECONDS, OPEN_SAMPLES
 import face_id
 from camera import Camera
@@ -38,13 +39,17 @@ def wait_for_space(cam, lines):
             return False
 
 
-def collect_open(cam, det):
+def collect_open(cam, det, ear=None, ears=None):
     """눈을 뜬 얼굴 샘플 수집: 얼굴과 눈이 모두 검출된 프레임만 사용"""
     samples, last, start = [], 0.0, time.time()
     while len(samples) < OPEN_SAMPLES and time.time() - start < 45:
         frame = cam.read()
         gray = det.preprocess(frame)
         face, eyes = det.detect(frame, gray)
+        if ear is not None:
+            value, _ = ear.measure(frame)
+            if value is not None:
+                ears.append(value)
         if face is not None and eyes and time.time() - last > 0.15:
             samples.append((gray, face, eyes)); last = time.time()
         show(frame, ["Step 1: Look at the camera, EYES OPEN", f"Collecting {len(samples)}/{OPEN_SAMPLES}"],
@@ -52,7 +57,7 @@ def collect_open(cam, det):
     return samples
 
 
-def collect_closed(cam, det):
+def collect_closed(cam, det, ear=None, ears=None):
     """눈을 감은 샘플 수집: 얼굴이 검출된 프레임을 사용"""
     samples, start = [], time.time()
     while time.time() - start < GRACE_SECONDS + CLOSED_SECONDS:
@@ -63,6 +68,10 @@ def collect_closed(cam, det):
             show(frame, ["Step 2: CLOSE your eyes now", "Keep them closed..."], (0, 165, 255))
             continue
         face, _ = det.detect(frame, gray)
+        if ear is not None:
+            value, _ = ear.measure(frame)
+            if value is not None:
+                ears.append(value)
         if face is not None:
             samples.append((gray, face))
         show(frame, ["Step 2: EYES CLOSED", f"{CLOSED_SECONDS - (elapsed - GRACE_SECONDS):.1f}s left"], (0, 0, 255))
@@ -76,15 +85,21 @@ def main():
 
     cam, det, db = Camera(), FaceEyeDetector(), EventDB()
     try:
+        ear = ear_state.LandmarkEAR()
+    except RuntimeError as exc:                 # mediapipe/모델이 없으면 EAR 없이 등록 (기존 방식만)
+        print(f"[알림] EAR 측정을 건너뜁니다: {exc}")
+        ear = None
+    open_ears, closed_ears = [], []
+    try:
         if not wait_for_space(cam, ["Step 1: Sit like you are driving.", "Keep your EYES OPEN."]):
             return
-        open_samples = collect_open(cam, det)
+        open_samples = collect_open(cam, det, ear, open_ears)
         if len(open_samples) < 15:
             print("얼굴/눈이 충분히 검출되지 않았습니다. 조명을 밝게 하고 다시 시도하세요.")
             return
         if not wait_for_space(cam, ["Step 2: When you press SPACE,", "CLOSE your eyes for 3 seconds."]):
             return
-        closed_samples = collect_closed(cam, det)
+        closed_samples = collect_closed(cam, det, ear, closed_ears)
         if len(closed_samples) < 10:
             print("눈 감은 얼굴이 충분히 검출되지 않았습니다. 다시 시도하세요.")
             return
@@ -98,6 +113,16 @@ def main():
         db.add_face_samples(driver_id, [face_id.encode_png(face_id.crop_face(g, f)) for g, f, _ in open_samples])
         db.save_eye_profile(driver_id, layout, result["feature"], result["threshold"],
                             result["open_mean"], result["closed_mean"], result["quality"])
+
+        if ear is not None and len(open_ears) >= 15 and len(closed_ears) >= 10:
+            er = ear_state.calibrate_ear(open_ears, closed_ears)
+            db.save_ear_profile(driver_id, er["threshold"], er["open_mean"], er["closed_mean"], er["quality"])
+            from config import EAR_MIN_QUALITY
+            eg = "GOOD" if er["quality"] >= 3.0 else "FAIR" if er["quality"] >= EAR_MIN_QUALITY else "POOR"
+            print(f" - EAR 기준값: {er['threshold']:.3f}  (뜸 {er['open_mean']:.3f} / 감김 {er['closed_mean']:.3f})  "
+                  f"d'={er['quality']:.2f} -> {eg}")
+        elif ear is not None:
+            print(" - EAR 샘플이 부족해 EAR 기준값은 저장하지 않았습니다 (얼굴이 안 잡힘?)")
 
         q = result["quality"]
         grade = "GOOD" if q >= 2.0 else "FAIR" if q >= eye_state.MIN_QUALITY else "POOR"
@@ -113,6 +138,8 @@ def main():
         show(frame, [f"Enrolled: {args.name}", f"Eye quality: {grade} (d'={q:.1f})"], (0, 255, 0))
         cv2.waitKey(2000)
     finally:
+        if ear is not None:
+            ear.close()
         cam.release(); cv2.destroyAllWindows(); db.close()
 
 

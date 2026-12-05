@@ -12,9 +12,10 @@ from drowsiness import DrowsinessJudge
 from alarm import Alarm
 from database import EventDB
 import config
-from config import (ASLEEP_SEC, ID_FRAMES, ID_THRESHOLD, ID_TIMEOUT, LIMIT_SEC, MIN_QUALITY,
+from config import (EAR_DEFAULT_THRESHOLD, EAR_MIN_QUALITY, EAR_SMOOTH, FACE_LOST_SEC, ASLEEP_SEC, ID_FRAMES, ID_THRESHOLD, ID_TIMEOUT, LIMIT_SEC, MIN_QUALITY,
                     PULL_OVER_SEC, REPEAT_EVENT_LIMIT, REPEAT_WINDOW_SEC, VEHICLE)
 from eye_state import EyeOpenness
+from ear_state import LandmarkEAR, EarOpenness, eye_box
 from road_view import RoadView
 from vehicle import Vehicle
 from face_id import FaceIdentifier, crop_face, decode_png
@@ -128,6 +129,8 @@ def main():
     parser = argparse.ArgumentParser(description="실시간 운전자 졸음 감지")
     parser.add_argument("--driver", help="이름으로 운전자 직접 선택 (얼굴 식별 건너뜀)")
     parser.add_argument("--guest", action="store_true", help="등록 없이 기본 방식으로 실행")
+    parser.add_argument("--method", choices=["auto", "ear", "personal", "haar"], default="auto",
+                        help="눈 판단 방법 (auto: EAR 우선 -> 개인 Sobel -> Haar)")
     parser.add_argument("--no-sim", action="store_true", help="차량 시뮬레이션 창 끄기")
     parser.add_argument("--id-threshold", type=float, default=ID_THRESHOLD, help="얼굴 식별 거리 기준")
     args = parser.parse_args()
@@ -139,7 +142,7 @@ def main():
     was_drowsy, episode_max, episode_alert = False, 0.0, None
     try:
         # 1) 운전자 식별 -> 2) 그 사람의 눈 보정값 불러오기
-        driver_id, driver_name, openness = None, "Guest", None
+        driver_id, driver_name, openness, ear_det, ear_open = None, "Guest", None, None, None
         display_name = driver_name
         if args.driver:
             driver_id = db.find_driver(args.driver)
@@ -155,10 +158,24 @@ def main():
             else:
                 display_name = driver_name
             profile = db.get_eye_profile(driver_id)
-            if profile and profile["quality"] >= MIN_QUALITY:
+            if args.method in ("auto", "personal") and profile and profile["quality"] >= MIN_QUALITY:
                 openness = EyeOpenness(profile["layout"], profile["feature"], profile["threshold"])
-            else:
+            elif args.method in ("auto", "personal"):
                 print("눈 보정 품질이 낮아 기본 방식(Haar)으로 눈을 판단합니다. 다시 등록해 보세요.")
+        if args.method in ("auto", "ear"):                    # EAR (Face Landmarker): 가장 우선
+            try:
+                ear_det = LandmarkEAR()
+                ep = db.get_ear_profile(driver_id) if driver_id is not None else None
+                if ep and ep["quality"] >= EAR_MIN_QUALITY:
+                    ear_thr = ep["threshold"]
+                else:
+                    ear_thr = EAR_DEFAULT_THRESHOLD
+                    print(f"EAR 개인 기준이 없어 기본값 {ear_thr} 를 씁니다 (교육용, 안전 기준 아님).")
+                ear_open = EarOpenness(ear_thr, EAR_SMOOTH)
+                openness = None
+            except RuntimeError as exc:
+                print(f"[EAR 사용 불가 -> 다른 방식으로 동작] {exc}")
+                ear_det = None
 
         session_id = db.start_session(driver_id)
         vehicle, view, last_state = Vehicle(**VEHICLE), RoadView(), "CRUISE"
@@ -169,16 +186,27 @@ def main():
             if frame is None:
                 break
             gray = detector.preprocess(frame)
-            face, eyes = detector.detect(frame, gray)
-            if openness is not None and face is not None:     # 이 운전자에 맞춘 눈 뜸/감김 판단
-                eyes_open, score, eyes = openness.update(gray, face)
-                info = f"{display_name} | eye {score:.2f} / thr {openness.threshold:.2f}"
-            else:                                             # 기본 방식: 눈이 검출되면 뜬 것
-                if openness is not None:
-                    openness.reset()
-                eyes_open = len(eyes) > 0
-                info = f"{display_name} | basic mode"
+            if ear_det is not None:                           # EAR 방식: 얼굴 없음(None)은 '눈 감김'이 아님
+                ear_val, eye_pts = ear_det.measure(frame)
+                face, eyes = (True if ear_val is not None else None), [eye_box(p) for p in eye_pts]
+                if ear_val is None:
+                    ear_open.reset()
+                    eyes_open, info = True, f"{display_name} | FACE LOST"
+                else:
+                    eyes_open, smooth = ear_open.update(ear_val)
+                    info = f"{display_name} | EAR {smooth:.3f} / thr {ear_open.threshold:.3f}"
+            else:
+                face, eyes = detector.detect(frame, gray)
+                if openness is not None and face is not None:     # 이 운전자에 맞춘 Sobel 방식
+                    eyes_open, score, eyes = openness.update(gray, face)
+                    info = f"{display_name} | eye {score:.2f} / thr {openness.threshold:.2f}"
+                else:                                             # 기본 방식(Haar): 눈이 검출되면 뜬 것
+                    if openness is not None:
+                        openness.reset()
+                    eyes_open = len(eyes) > 0
+                    info = f"{display_name} | basic mode"
             drowsy, closed = judge.update(face is not None, eyes_open)
+            face_lost = judge.face_lost_seconds >= FACE_LOST_SEC
             t = time.time(); dt = t - prev; fps = 1 / max(dt, 1e-6); prev = t
 
             if drowsy:
@@ -207,8 +235,11 @@ def main():
                 db.log_event(session_id, "VEHICLE_STOPPED", 0.0)
             last_state = vehicle.state
 
-            draw(frame, face, eyes, drowsy, closed, fps, episode_alert if drowsy else None, eyes_open, info,
-                 "" if vehicle.state == Vehicle.CRUISE else f"CAR: {vehicle.state}")
+            draw(frame, face if ear_det is None else None, eyes, drowsy, closed, fps, episode_alert if drowsy else None,
+                 eyes_open, info, "" if vehicle.state == Vehicle.CRUISE else f"CAR: {vehicle.state}")
+            if face_lost:                                   # 경고만: 자동 정차(졸음 확정)로 이어지지 않음
+                cv2.putText(frame, f"FACE LOST {judge.face_lost_seconds:.0f}s - LOOK AT ROAD/CAMERA", (10, 95),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 215, 255), 2)
             cv2.imshow("Driver Drowsiness Detection", frame)
             if not args.no_sim:
                 cv2.imshow("Vehicle Simulation", view.render(vehicle))
@@ -222,6 +253,8 @@ def main():
     finally:
         if was_drowsy and session_id is not None:
             db.log_event(session_id, "DROWSY", episode_max, episode_alert)
+        if ear_det is not None:
+            ear_det.close()
         cam.release()
         cv2.destroyAllWindows()
         if session_id is not None:
