@@ -1,0 +1,4 @@
+time,driver,lighting,glasses,method,brightness,frames_open,frames_closed,tp,fp,tn,fn,lost,false_alarms,reps_total,reps_hit,mean_delay,id_total,id_ok,id_dist,d_prime,fps,env
+2026-12-06T01:13:57,딱코먼,normal,no,basic,127.6,761,422,340,366,395,82,156,7,5,4,2.87,0,0,,,29.5,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
+2026-12-06T01:13:57,딱코먼,normal,no,personal,127.6,761,422,308,359,402,114,156,4,5,3,2.33,761,761,91.1,2.06,29.5,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
+2026-12-06T01:13:57,딱코먼,normal,no,ear,127.6,896,443,350,401,495,93,0,5,5,5,2.54,0,0,,41.96,29.5,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
