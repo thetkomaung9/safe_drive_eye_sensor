@@ -82,7 +82,7 @@ def draw(frame, face, eyes, drowsy, closed, fps, alert_level=None, eyes_open=Tru
     if info:
         put_info(frame, info)
     if vehicle_text:
-        cv2.putText(frame, vehicle_text, (frame.shape[1] - 330, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 170, 255), 2)
+        cv2.putText(frame, vehicle_text, (120, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 170, 255), 2)   # FPS 줄 오른쪽 (상태 글자와 안 겹침)
     if alert_level == "WARNING":
         cv2.rectangle(frame, (0, 75), (frame.shape[1] - 1, 125), (0, 165, 255), -1)
         cv2.putText(frame, "WARNING: PLEASE STAY ALERT", (15, 108),
