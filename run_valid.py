@@ -119,6 +119,10 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
             else:
                 eyes_open["ear"] = ear_open.update(ear_val)[0]
         scoring = el >= GRACE_SEC
+        if scoring:                                            # 진단용 기록: 어디서 틀리는지 보려고
+            st["trace"].append((label, truth, round(el - GRACE_SEC, 2),
+                                round(ear_val, 3) if ear_det is not None and ear_val is not None else "",
+                                *[(0 if not found[n] else 2 if eyes_open[n] else 1) for n in names]))
         if face is not None:
             fx, fy, fw, fh = [int(v) for v in face]
             raw = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)[fy:fy + fh, fx:fx + fw]
@@ -164,10 +168,31 @@ def run_segment(cam, det, truth, seconds, openness, identifier, driver_id, st, l
 
 
 def new_stats(names):
-    st = {"brightness": [], "frames": 0, "id_total": 0, "id_ok": 0, "id_dist": []}
+    st = {"trace": [], "brightness": [], "frames": 0, "id_total": 0, "id_ok": 0, "id_dist": []}
     for n in names:
         st[n] = {"tp": 0, "fp": 0, "tn": 0, "fn": 0, "lost": 0, "false_alarms": 0, "reps_total": 0, "reps_hit": 0, "delays": []}
     return st
+
+
+def diagnose(st, names):
+    """측정 직후 원인 분석용 요약: 눈 뜸/감김 구간의 EAR 분포, 구간 시작 후 시간별 오답률"""
+    tr = st["trace"]
+    with open("validation_trace.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["segment", "truth", "sec_in_segment", "ear"] + [f"{n}(2=open,1=closed,0=lost)" for n in names])
+        w.writerows(tr)
+    for truth in ("open", "closed"):
+        e = [r[3] for r in tr if r[1] == truth and r[3] != ""]
+        if e:
+            q = np.percentile(e, [5, 50, 95])
+            print(f"[진단] 정답={truth:6s} EAR 5%/중앙/95% = {q[0]:.3f} / {q[1]:.3f} / {q[2]:.3f}  (프레임 {len(e)})")
+    for lo, hi in ((0, 0.5), (0.5, 1.0), (1.0, 99)):
+        rows = [r for r in tr if lo <= r[2] < hi and r[3] != ""]
+        if rows:
+            wrong = sum(1 for r in rows if (r[1] == "closed") != (r[3] < 0.134))
+            print(f"[진단] 구간 시작 후 {lo}~{hi if hi < 99 else '끝'}초: EAR 0.134 기준 오답 {wrong}/{len(rows)}")
+    lost = sum(1 for r in tr if r[3] == "")
+    print(f"[진단] 얼굴 미검출 프레임 {lost}/{len(tr)}  (자세한 값: validation_trace.csv)")
 
 
 def run_validation(args):
@@ -218,6 +243,7 @@ def run_validation(args):
             ear_det.close()
         cam.release(); cv2.destroyAllWindows(); db.close()
 
+    diagnose(st, names)
     if os.path.exists(args.csv) and open(args.csv, encoding="utf-8").readline().strip().split(",") != FIELDS:
         print(f"{args.csv} 는 이전 형식입니다(열이 다름). 파일 이름을 바꿔 두고(예: validation_old.csv) 다시 측정하세요.")
         return
