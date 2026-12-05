@@ -32,8 +32,8 @@ CLOSED_SECONDS = 3.0       # 눈 감고 있는 시간(초)
 GRACE_SECONDS = 1.5        # 눈 감을 준비 시간(초)
 
 # ---- 검증 (run_valid.py) ----
-VALID_GRACE_SEC = 1.0      # 지시 후 반응 시간 (점수에 넣지 않음)
-VALID_REST_SEC = 3.0       # 눈 감김 사이 휴식 시간
+VALID_GRACE_SEC = 1.5      # 지시 후 반응 시간 (점수에 넣지 않음). 소리 지시 + 눈꺼풀 움직임까지 약 1~1.5초
+VALID_REST_SEC = 4.0       # 눈 감김 사이 휴식 시간
 
 # ---- 차량 시뮬레이션 (vehicle.py) ----
 VEHICLE = dict(cruise_speed=22.0,   # 22 m/s = 약 80 km/h
