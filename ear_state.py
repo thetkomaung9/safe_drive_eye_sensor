@@ -77,14 +77,14 @@ class LandmarkEAR:
 def calibrate_ear(open_ears, closed_ears):
     """눈 뜸/감김 EAR 샘플로 이 사람의 기준값을 구한다.
     - 깜박임 프레임(뜬 구간의 아래 10%)과 반응 지연 프레임(감은 구간의 위 10%)은 버린다.
-    - 기준값 = 두 중앙값 사이, 표준편차 비율로 가중   - 품질 d' = 두 평균의 거리 / 표준편차"""
+    - 기준값 = 두 중앙값의 중간   - 품질 d' = 두 평균의 거리 / 표준편차"""
     o = np.sort(np.asarray(open_ears, float))
     c = np.sort(np.asarray(closed_ears, float))
     o = o[int(len(o) * 0.10):] if len(o) >= 10 else o
     c = c[:max(int(len(c) * 0.90), 1)] if len(c) >= 10 else c
     mo, mc = float(np.median(o)), float(np.median(c))
     so, sc = float(o.std()) + 1e-6, float(c.std()) + 1e-6
-    threshold = float(np.clip((mo * sc + mc * so) / (so + sc), 0.08, 0.35))
+    threshold = float(np.clip((mo + mc) / 2, 0.08, 0.35))      # 두 중앙값의 한가운데 (표준편차가 작은 쪽으로 쏠리지 않게)
     quality = (mo - mc) / float(np.sqrt((so ** 2 + sc ** 2) / 2))
     return {"threshold": threshold, "open_mean": mo, "closed_mean": mc, "quality": float(quality)}
 
