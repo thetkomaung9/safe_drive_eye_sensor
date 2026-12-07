@@ -14,3 +14,6 @@ time,driver,lighting,glasses,method,brightness,frames_open,frames_closed,tp,fp,t
 2026-12-08T00:55:16,딱코먼,dim,yes,basic,94.9,911,330,330,301,610,0,253,2,5,3,1.93,0,0,,,29.6,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
 2026-12-08T00:55:16,딱코먼,dim,yes,personal,94.9,911,330,330,911,0,0,253,5,5,3,1.2,911,911,112.5,2.06,29.6,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
 2026-12-08T00:55:16,딱코먼,dim,yes,ear,94.9,1042,452,452,4,1038,0,0,0,5,5,2.25,0,0,,41.96,29.6,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
+2026-12-08T00:56:55,딱코먼,backlight,yes,basic,105.5,1040,424,424,112,928,0,28,1,5,4,1.82,0,0,,,29.5,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
+2026-12-08T00:56:55,딱코먼,backlight,yes,personal,105.5,1040,424,424,1040,0,0,28,3,5,5,1.15,1040,1040,109.4,2.06,29.5,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
+2026-12-08T00:56:55,딱코먼,backlight,yes,ear,105.5,1042,450,450,22,1020,0,0,0,5,5,2.03,0,0,,41.96,29.5,OS Darwin 25.6.0 | CPU arm x8 | RAM 8GB | Python 3.14.5 | OpenCV 4.14.0 | Webcam 640x480
